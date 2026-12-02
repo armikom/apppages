@@ -17,6 +17,7 @@ await build({
     "firebase-admin/*",
     "firebase-functions",
     "firebase-functions/*",
+    "nodemailer",
   ],
   alias: {
     "@apppages/shared": path.resolve(__dirname, "../packages/shared/dist/index.js"),

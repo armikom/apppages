@@ -141,6 +141,18 @@ function getBaseStyles(primaryColor: string): string {
     .alert-success { background: #d4edda; color: #155724; }
     .alert-error { background: #f8d7da; color: #721c24; display: none; }
     .retained-table td:last-child { font-style: italic; color: #666; }
+    .success-page { text-align: center; padding: 40px 0 20px; }
+    .success-icon {
+      width: 64px; height: 64px; border-radius: 50%;
+      background: #d4edda; color: #155724;
+      font-size: 2rem; font-weight: bold;
+      display: flex; align-items: center; justify-content: center;
+      margin: 0 auto 20px;
+    }
+    .success-page h2 { text-align: center; margin-top: 0; }
+    .success-page p { text-align: center; color: #444; max-width: 480px; margin: 0 auto 16px; }
+    .success-page .alert { text-align: left; max-width: 480px; margin: 20px auto; }
+    .success-actions { margin-top: 28px; }
     @media print {
       .footer, .lang-switcher, .btn, form { display: none; }
       body { background: #fff; }

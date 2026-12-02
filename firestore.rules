@@ -25,7 +25,7 @@ service cloud.firestore {
     // Slug reservation (global uniqueness)
     match /slugs/{slug} {
       allow read: if isAuth();
-      allow write: if false; // Only via Cloud Functions (transactions)
+      allow write: if false; // Only via Cloud Functions
     }
 
     // User profiles
@@ -78,6 +78,18 @@ service cloud.firestore {
       allow create: if isAccountMember(accountId);
       allow update: if isAccountMember(accountId);
       allow delete: if isAccountOwner(accountId);
+    }
+
+    // SMTP settings (account-level, owner only)
+    match /accounts/{accountId}/settings/smtp {
+      allow read: if isAccountOwner(accountId) || isAdmin();
+      allow write: if isAccountOwner(accountId) || isAdmin();
+    }
+
+    // Mail queue (written by Cloud Functions, read by trigger)
+    match /mail/{mailId} {
+      allow read: if false;
+      allow write: if false; // Only via Cloud Functions
     }
 
     // API keys (MCP / programmatic access)

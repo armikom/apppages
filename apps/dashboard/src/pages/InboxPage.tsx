@@ -3,6 +3,9 @@ import { useRequests } from "../hooks/useRequests";
 import { useApps } from "../hooks/useApps";
 import { ArrowLeft, Mail, Trash2, CheckCircle, XCircle, Clock } from "lucide-react";
 import type { RequestStatus } from "@apppages/shared";
+import { createLogger } from "../lib/logger";
+
+const log = createLogger("InboxPage");
 
 const STATUS_ICONS: Record<string, typeof Mail> = {
   pending_confirmation: Clock,
@@ -83,20 +86,29 @@ export function InboxPage() {
                     <div className="flex items-center gap-1">
                       {req.status === "new" && (
                         <button
-                          onClick={() => updateRequestStatus(appId!, req.id, "in_progress")}
+                          onClick={() => {
+                            log.info("Setting request to in_progress", { requestId: req.id, appId });
+                            updateRequestStatus(appId!, req.id, "in_progress");
+                          }}
                           className="px-2 py-1 text-xs bg-yellow-50 text-yellow-700 rounded hover:bg-yellow-100"
                         >
                           In Progress
                         </button>
                       )}
                       <button
-                        onClick={() => updateRequestStatus(appId!, req.id, "done")}
+                        onClick={() => {
+                          log.info("Marking request as done", { requestId: req.id, appId });
+                          updateRequestStatus(appId!, req.id, "done");
+                        }}
                         className="px-2 py-1 text-xs bg-green-50 text-green-700 rounded hover:bg-green-100"
                       >
                         Done
                       </button>
                       <button
-                        onClick={() => updateRequestStatus(appId!, req.id, "rejected")}
+                        onClick={() => {
+                          log.info("Rejecting request", { requestId: req.id, appId });
+                          updateRequestStatus(appId!, req.id, "rejected");
+                        }}
                         className="px-2 py-1 text-xs bg-red-50 text-red-700 rounded hover:bg-red-100"
                       >
                         Reject
@@ -115,6 +127,7 @@ export function InboxPage() {
         <div className="mt-6">
           <button
             onClick={() => {
+              log.info("Exporting requests as CSV", { appId, count: requests.length });
               const headers = "ID,Type,Status,Email,Username,Reason,Message,Created At\n";
               const rows = requests
                 .map((r) =>

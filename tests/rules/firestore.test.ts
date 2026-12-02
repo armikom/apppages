@@ -238,10 +238,43 @@ describe("Firestore Security Rules", () => {
   });
 
   describe("slugs collection", () => {
-    it("denies direct writes (must go through Cloud Functions/transactions)", async () => {
+    it("allows authenticated user to create a slug for their own account", async () => {
+      const uid = "user1";
+      const db = testEnv.authenticatedContext(uid).firestore();
+      await assertSucceeds(
+        setDoc(doc(db, "slugs/my-app"), { accountId: uid, appId: "app1" })
+      );
+    });
+
+    it("denies creating a slug referencing another user's account", async () => {
       const db = testEnv.authenticatedContext("user1").firestore();
       await assertFails(
-        setDoc(doc(db, "slugs/my-app"), { accountId: "acc1", appId: "app1" })
+        setDoc(doc(db, "slugs/my-app"), { accountId: "someone-else", appId: "app1" })
+      );
+    });
+
+    it("denies overwriting an existing slug", async () => {
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        await setDoc(doc(context.firestore(), "slugs/taken-slug"), { accountId: "acc1", appId: "app1" });
+      });
+
+      const db = testEnv.authenticatedContext("user1").firestore();
+      await assertFails(
+        setDoc(doc(db, "slugs/taken-slug"), { accountId: "user1", appId: "app2" })
+      );
+    });
+
+    it("denies updating or deleting slugs from client", async () => {
+      await testEnv.withSecurityRulesDisabled(async (context) => {
+        await setDoc(doc(context.firestore(), "slugs/my-app"), { accountId: "user1", appId: "app1" });
+      });
+
+      const db = testEnv.authenticatedContext("user1").firestore();
+      await assertFails(
+        updateDoc(doc(db, "slugs/my-app"), { appId: "app2" })
+      );
+      await assertFails(
+        deleteDoc(doc(db, "slugs/my-app"))
       );
     });
 

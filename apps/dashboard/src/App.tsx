@@ -53,6 +53,7 @@ export function App() {
         >
           <Route index element={<AppListPage />} />
           <Route path="apps/new" element={<CreateAppPage />} />
+          <Route path="apps/:appId/edit" element={<CreateAppPage />} />
           <Route path="apps/:appId" element={<AppDetailPage />} />
           <Route path="apps/:appId/inbox" element={<InboxPage />} />
           <Route path="settings" element={<SettingsPage />} />

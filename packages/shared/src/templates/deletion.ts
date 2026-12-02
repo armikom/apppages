@@ -6,7 +6,8 @@ export function renderDeletionContent(
   app: AppData,
   lang: Language,
   formActionUrl: string,
-  isDataOnly: boolean = false
+  isDataOnly: boolean = false,
+  errorMessage?: string
 ): string {
   const t = getTranslations(lang);
   const info: DeletionInfo = isDataOnly ? (app.dataDeletionInfo ?? app.deletionInfo) : app.deletionInfo;
@@ -63,6 +64,11 @@ export function renderDeletionContent(
     html += `<h2>${t.deleteAccount.webFormTitle}</h2>`;
     html += `<p>${t.deleteAccount.webFormIntro}</p>`;
     html += `<div class="alert alert-info"><p>${t.deleteAccount.confirmationRequired}</p></div>`;
+
+    if (errorMessage) {
+      html += `<div class="alert alert-error" style="display:block"><p>${escapeHtml(errorMessage)}</p></div>`;
+    }
+
     html += `<form method="POST" action="${escapeHtml(formActionUrl)}">
       <input type="hidden" name="type" value="${requestType}" />
       <div class="hp-field">

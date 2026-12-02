@@ -134,6 +134,8 @@ export interface AppData {
   dataDeletionInfo?: DeletionInfo;
   useAppleStandardEula: boolean;
   customSections: CustomSection[];
+  /** Non-null while wizard is in progress; null/undefined = finalized draft */
+  wizardStep?: number | null;
   publishedVersion?: number;
   publishedAt?: Date;
   createdAt: Date;
@@ -247,6 +249,19 @@ export interface ApiKey {
   scopes: string[];
   createdAt: Date;
   lastUsedAt: Date | null;
+}
+
+/** SMTP configuration for email notifications */
+export interface SmtpSettings {
+  host: string;
+  port: number;
+  secure: boolean;
+  username: string;
+  /** Encrypted or stored separately — never read back to client */
+  password?: string;
+  fromEmail: string;
+  fromName: string;
+  enabled: boolean;
 }
 
 /** Known third-party SDKs with their policy URLs */

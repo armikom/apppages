@@ -1,14 +1,16 @@
 import { Outlet, Link, useLocation } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
+import { useUnprocessedCounts } from "../hooks/useUnprocessedCounts";
 import { LayoutDashboard, Settings, LogOut } from "lucide-react";
 
 export function DashboardLayout() {
   const { user, profile, signOut } = useAuth();
   const location = useLocation();
+  const { total } = useUnprocessedCounts();
 
   const navItems = [
-    { to: "/", icon: LayoutDashboard, label: "Apps" },
-    { to: "/settings", icon: Settings, label: "Settings" },
+    { to: "/", icon: LayoutDashboard, label: "Apps", badge: total },
+    { to: "/settings", icon: Settings, label: "Settings", badge: 0 },
   ];
 
   return (
@@ -35,7 +37,12 @@ export function DashboardLayout() {
                 }`}
               >
                 <item.icon className="h-5 w-5" />
-                {item.label}
+                <span className="flex-1">{item.label}</span>
+                {item.badge > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-xs font-bold text-white bg-red-500 rounded-full">
+                    {item.badge > 99 ? "99+" : item.badge}
+                  </span>
+                )}
               </Link>
             );
           })}

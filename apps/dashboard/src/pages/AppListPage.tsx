@@ -1,17 +1,25 @@
 import { Link } from "react-router-dom";
 import { useApps } from "../hooks/useApps";
-import { Plus, Copy, ExternalLink, Globe, Inbox } from "lucide-react";
+import { useUnprocessedCounts } from "../hooks/useUnprocessedCounts";
+import { Plus, Copy, ExternalLink, Globe, Inbox, Pencil } from "lucide-react";
+import { createLogger } from "../lib/logger";
+
+const log = createLogger("AppListPage");
 
 export function AppListPage() {
   const { apps, loading } = useApps();
+  const { counts } = useUnprocessedCounts();
 
   if (loading) {
     return <div className="text-center py-12 text-gray-500">Loading apps...</div>;
   }
 
+  log.debug("Rendering app list", { count: apps.length });
+
   const baseUrl = window.location.origin;
 
   function copyToClipboard(text: string) {
+    log.debug("Copied to clipboard", { url: text });
     navigator.clipboard.writeText(text);
   }
 
@@ -77,34 +85,53 @@ export function AppListPage() {
                             ? "bg-green-100 text-green-800"
                             : app.status === "disabled"
                             ? "bg-red-100 text-red-800"
+                            : (app as any).wizardStep != null
+                            ? "bg-orange-100 text-orange-800"
                             : "bg-yellow-100 text-yellow-800"
                         }`}
                       >
-                        {app.status}
+                        {(app as any).wizardStep != null ? "incomplete draft" : app.status}
                       </span>
-                      <code className="text-xs text-gray-400">/{app.slug}</code>
+                      {app.slug && <code className="text-xs text-gray-400">/{app.slug}</code>}
                     </div>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <Link
-                    to={`/apps/${app.id}/inbox`}
-                    className="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-50"
-                    title="Inbox"
-                  >
-                    <Inbox className="h-5 w-5" />
-                  </Link>
-                  {app.status === "published" && (
-                    <a
-                      href={`/p/${app.slug}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-50"
-                      title="View public page"
+                  {(app as any).wizardStep != null && app.status === "draft" ? (
+                    <Link
+                      to={`/apps/${app.id}/edit`}
+                      className="flex items-center gap-2 px-3 py-1.5 bg-primary-50 text-primary-700 rounded-lg text-sm font-medium hover:bg-primary-100"
+                      title="Continue editing"
                     >
-                      <ExternalLink className="h-5 w-5" />
-                    </a>
+                      <Pencil className="h-4 w-4" /> Continue
+                    </Link>
+                  ) : (
+                    <>
+                      <Link
+                        to={`/apps/${app.id}/inbox`}
+                        className="relative p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-50"
+                        title="Inbox"
+                      >
+                        <Inbox className="h-5 w-5" />
+                        {(counts[app.id] ?? 0) > 0 && (
+                          <span className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 text-[10px] font-bold text-white bg-red-500 rounded-full">
+                            {counts[app.id] > 99 ? "99+" : counts[app.id]}
+                          </span>
+                        )}
+                      </Link>
+                      {app.status === "published" && (
+                        <a
+                          href={`/p/${app.slug}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-2 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-50"
+                          title="View public page"
+                        >
+                          <ExternalLink className="h-5 w-5" />
+                        </a>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

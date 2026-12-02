@@ -11,8 +11,17 @@ import {
   updateDoc,
   serverTimestamp,
 } from "firebase/firestore";
+import { getFunctions, httpsCallable, connectFunctionsEmulator } from "firebase/functions";
 import { deleteUser } from "firebase/auth";
 import { db, auth } from "../lib/firebase";
+import { createLogger } from "../lib/logger";
+
+const functions = getFunctions(undefined, "us-central1");
+if (import.meta.env.VITE_USE_EMULATORS === "true") {
+  connectFunctionsEmulator(functions, "127.0.0.1", 5001);
+}
+
+const log = createLogger("SettingsPage");
 
 // ─── API Key helpers ───
 
@@ -60,12 +69,125 @@ export function SettingsPage() {
   const [copied, setCopied] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
+  // SMTP state
+  const [smtpHost, setSmtpHost] = useState("smtp.gmail.com");
+  const [smtpPort, setSmtpPort] = useState(587);
+  const [smtpSecure, setSmtpSecure] = useState(false);
+  const [smtpUsername, setSmtpUsername] = useState("");
+  const [smtpPassword, setSmtpPassword] = useState("");
+  const [smtpFromEmail, setSmtpFromEmail] = useState("");
+  const [smtpFromName, setSmtpFromName] = useState("AppPages");
+  const [smtpEnabled, setSmtpEnabled] = useState(true);
+  const [smtpLoading, setSmtpLoading] = useState(true);
+  const [smtpSaving, setSmtpSaving] = useState(false);
+  const [smtpTesting, setSmtpTesting] = useState(false);
+  const [smtpTestResult, setSmtpTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [smtpSaveResult, setSmtpSaveResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [smtpTestEmail, setSmtpTestEmail] = useState("");
+
   const accountId = profile?.defaultAccountId;
 
-  // Load API keys
+  // Load SMTP settings
+  const loadSmtp = useCallback(async () => {
+    if (!accountId) return;
+    setSmtpLoading(true);
+    try {
+      const getSettings = httpsCallable<unknown, { configured: boolean; settings?: any }>(functions, "getSmtpSettings");
+      const result = await getSettings();
+      if (result.data.configured && result.data.settings) {
+        const s = result.data.settings;
+        setSmtpHost(s.host);
+        setSmtpPort(s.port);
+        setSmtpSecure(s.secure);
+        setSmtpUsername(s.username);
+        setSmtpFromEmail(s.fromEmail);
+        setSmtpFromName(s.fromName);
+        setSmtpEnabled(s.enabled);
+        setSmtpConfigured(true);
+        setSmtpTestEmail(user?.email ?? "");
+      } else {
+        setSmtpTestEmail(user?.email ?? "");
+      }
+    } catch (e) {
+      log.error("Failed to load SMTP settings", e);
+    } finally {
+      setSmtpLoading(false);
+    }
+  }, [accountId, user?.email]);
+
+  useEffect(() => {
+    loadSmtp();
+  }, [loadSmtp]);
+
+  function getSmtpFormData() {
+    return {
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpSecure,
+      username: smtpUsername,
+      ...(smtpPassword ? { password: smtpPassword } : {}),
+      fromEmail: smtpFromEmail,
+      fromName: smtpFromName,
+      enabled: smtpEnabled,
+    };
+  }
+
+  async function handleSaveSmtp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!smtpPassword && !smtpConfigured) {
+      setSmtpSaveResult({ success: false, message: "Password is required for initial setup" });
+      return;
+    }
+    setSmtpSaving(true);
+    setSmtpSaveResult(null);
+    try {
+      const saveFn = httpsCallable(functions, "saveSmtpSettings");
+      await saveFn(getSmtpFormData());
+      setSmtpSaveResult({ success: true, message: "SMTP settings saved successfully!" });
+      setSmtpConfigured(true);
+      setSmtpPassword(""); // Clear password field after save
+      log.info("SMTP settings saved");
+    } catch (e: any) {
+      setSmtpSaveResult({ success: false, message: e.message || "Failed to save settings" });
+      log.error("Failed to save SMTP settings", e);
+    } finally {
+      setSmtpSaving(false);
+    }
+  }
+
+  async function handleTestSmtp() {
+    if (!smtpPassword && !smtpConfigured) {
+      setSmtpTestResult({ success: false, message: "Enter a password first" });
+      return;
+    }
+    setSmtpTesting(true);
+    setSmtpTestResult(null);
+    try {
+      const testFn = httpsCallable<any, { success: boolean; step: string; error?: string }>(functions, "testSmtpSettings");
+      const result = await testFn({
+        ...getSmtpFormData(),
+        sendTestTo: smtpTestEmail || undefined,
+      });
+      if (result.data.success) {
+        const msg = result.data.step === "email_sent"
+          ? `✅ Test email sent to ${smtpTestEmail}! Check your inbox.`
+          : "✅ SMTP connection verified successfully!";
+        setSmtpTestResult({ success: true, message: msg });
+      } else {
+        setSmtpTestResult({ success: false, message: `❌ Failed at ${result.data.step}: ${result.data.error}` });
+      }
+    } catch (e: any) {
+      setSmtpTestResult({ success: false, message: `❌ ${e.message || "Test failed"}` });
+    } finally {
+      setSmtpTesting(false);
+    }
+  }
+
   const loadKeys = useCallback(async () => {
     if (!accountId) return;
     setLoadingKeys(true);
+    log.info("Loading API keys", { accountId });
     try {
       const q = query(
         collection(db, "apiKeys"),
@@ -78,8 +200,9 @@ export function SettingsPage() {
         ...d.data(),
       })) as ApiKeyDoc[];
       setKeys(loaded);
+      log.info("API keys loaded", { count: loaded.length });
     } catch (e) {
-      console.error("Failed to load API keys:", e);
+      log.error("Failed to load API keys", e, { accountId });
     } finally {
       setLoadingKeys(false);
     }
@@ -95,6 +218,7 @@ export function SettingsPage() {
     if (!user || !accountId || !newKeyLabel.trim()) return;
 
     setCreatingKey(true);
+    log.info("Creating API key", { label: newKeyLabel.trim(), accountId });
     try {
       const rawKey = generateApiKey();
       const keyHash = await hashKey(rawKey);
@@ -113,7 +237,9 @@ export function SettingsPage() {
       setNewlyCreatedKey(rawKey);
       setNewKeyLabel("");
       await loadKeys();
+      log.info("API key created successfully", { label: newKeyLabel.trim() });
     } catch (e: any) {
+      log.error("Failed to create API key", e, { label: newKeyLabel.trim() });
       alert("Failed to create API key: " + e.message);
     } finally {
       setCreatingKey(false);
@@ -138,13 +264,16 @@ export function SettingsPage() {
       return;
 
     setRevokingId(keyId);
+    log.warn("Revoking API key", { keyId, label });
     try {
       await updateDoc(doc(db, "apiKeys", keyId), {
         active: false,
         revokedAt: serverTimestamp(),
       });
       await loadKeys();
+      log.info("API key revoked", { keyId, label });
     } catch (e: any) {
+      log.error("Failed to revoke API key", e, { keyId, label });
       alert("Failed to revoke key: " + e.message);
     } finally {
       setRevokingId(null);
@@ -162,10 +291,13 @@ export function SettingsPage() {
       return;
 
     setDeleting(true);
+    log.warn("User confirmed account deletion", { uid: user.uid });
     try {
       await deleteDoc(doc(db, "users", user.uid));
       await deleteUser(user);
+      log.info("Account deleted successfully", { uid: user.uid });
     } catch (e: any) {
+      log.error("Account deletion failed", e, { uid: user.uid });
       alert("Failed to delete account: " + e.message);
       setDeleting(false);
     }
@@ -359,6 +491,193 @@ export function SettingsPage() {
               </div>
             ))}
           </div>
+        )}
+      </div>
+
+      {/* SMTP / Email Notifications */}
+      <div className="bg-white rounded-xl border border-gray-200 p-6 mb-6">
+        <div className="mb-4">
+          <h2 className="text-lg font-semibold">Email Notifications</h2>
+          <p className="text-sm text-gray-500 mt-1">
+            Configure SMTP to receive email notifications when users submit support messages or deletion requests.
+            {" "}For Gmail, use an <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">App Password</a>.
+          </p>
+        </div>
+
+        {smtpLoading ? (
+          <p className="text-sm text-gray-400">Loading SMTP settings...</p>
+        ) : (
+          <form onSubmit={handleSaveSmtp} className="space-y-4">
+            {/* Presets */}
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Quick Setup</label>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setSmtpHost("smtp.gmail.com"); setSmtpPort(587); setSmtpSecure(false); }}
+                  className="px-3 py-1.5 text-xs bg-gray-100 rounded-lg hover:bg-gray-200 font-medium"
+                >
+                  Gmail
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setSmtpHost("smtp.outlook.com"); setSmtpPort(587); setSmtpSecure(false); }}
+                  className="px-3 py-1.5 text-xs bg-gray-100 rounded-lg hover:bg-gray-200 font-medium"
+                >
+                  Outlook
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setSmtpHost("smtp.sendgrid.net"); setSmtpPort(587); setSmtpSecure(false); setSmtpUsername("apikey"); }}
+                  className="px-3 py-1.5 text-xs bg-gray-100 rounded-lg hover:bg-gray-200 font-medium"
+                >
+                  SendGrid
+                </button>
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">SMTP Host *</label>
+                <input
+                  type="text"
+                  value={smtpHost}
+                  onChange={(e) => setSmtpHost(e.target.value)}
+                  placeholder="smtp.gmail.com"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                  required
+                />
+              </div>
+              <div className="flex gap-4">
+                <div className="flex-1">
+                  <label className="block text-sm font-medium text-gray-700 mb-1">Port *</label>
+                  <input
+                    type="number"
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPort(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                    required
+                  />
+                </div>
+                <div className="flex items-end pb-2">
+                  <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={smtpSecure}
+                      onChange={(e) => setSmtpSecure(e.target.checked)}
+                      className="rounded"
+                    />
+                    SSL/TLS
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Username *</label>
+                <input
+                  type="text"
+                  value={smtpUsername}
+                  onChange={(e) => setSmtpUsername(e.target.value)}
+                  placeholder="your-email@gmail.com"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Password {smtpConfigured ? "(leave blank to keep current)" : "*"}
+                </label>
+                <input
+                  type="password"
+                  value={smtpPassword}
+                  onChange={(e) => setSmtpPassword(e.target.value)}
+                  placeholder={smtpConfigured ? "••••••••" : "App Password or SMTP password"}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                  required={!smtpConfigured}
+                />
+              </div>
+            </div>
+
+            <div className="grid md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">From Email *</label>
+                <input
+                  type="email"
+                  value={smtpFromEmail}
+                  onChange={(e) => setSmtpFromEmail(e.target.value)}
+                  placeholder="noreply@example.com"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">From Name *</label>
+                <input
+                  type="text"
+                  value={smtpFromName}
+                  onChange={(e) => setSmtpFromName(e.target.value)}
+                  placeholder="AppPages"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                  required
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="flex items-center gap-2 text-sm text-gray-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={smtpEnabled}
+                  onChange={(e) => setSmtpEnabled(e.target.checked)}
+                  className="rounded"
+                />
+                Enable email notifications
+              </label>
+            </div>
+
+            {/* Result messages */}
+            {smtpSaveResult && (
+              <div className={`p-3 rounded-lg text-sm ${smtpSaveResult.success ? "bg-green-50 text-green-800" : "bg-red-50 text-red-800"}`}>
+                {smtpSaveResult.message}
+              </div>
+            )}
+            {smtpTestResult && (
+              <div className={`p-3 rounded-lg text-sm ${smtpTestResult.success ? "bg-green-50 text-green-800" : "bg-red-50 text-red-800"}`}>
+                {smtpTestResult.message}
+              </div>
+            )}
+
+            {/* Actions */}
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <button
+                type="submit"
+                disabled={smtpSaving}
+                className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50"
+              >
+                {smtpSaving ? "Saving..." : "Save Settings"}
+              </button>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="email"
+                  value={smtpTestEmail}
+                  onChange={(e) => setSmtpTestEmail(e.target.value)}
+                  placeholder="test@example.com"
+                  className="px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none w-56"
+                />
+                <button
+                  type="button"
+                  onClick={handleTestSmtp}
+                  disabled={smtpTesting}
+                  className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {smtpTesting ? "Testing..." : smtpTestEmail ? "Send Test Email" : "Test Connection"}
+                </button>
+              </div>
+            </div>
+          </form>
         )}
       </div>
 

@@ -123,5 +123,84 @@ export const requestStatusUpdateSchema = z.object({
   notes: z.string().max(2000).optional(),
 });
 
+/**
+ * Draft app schema — relaxed validation for saving partial progress.
+ * Only the app name is required to create a draft.
+ * All other fields are deeply partial / optional.
+ */
+export const draftAppSchema = z.object({
+  name: z.string().min(1, "App name is required").max(200),
+  slug: z.string().max(60).optional().or(z.literal("")),
+  icon: z.string().optional(),
+  shortDescription: z.string().max(500).optional().or(z.literal("")),
+  primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, "Invalid hex color").optional(),
+  defaultLanguage: z.enum(["en", "tr"]).optional(),
+  additionalLanguages: z.array(z.enum(["en", "tr"])).optional(),
+  useAppleStandardEula: z.boolean().optional(),
+  dataDeletionEnabled: z.boolean().optional(),
+  customSections: z.array(customSectionSchema).max(20).optional(),
+  platforms: z.object({
+    ios: z.object({
+      bundleId: z.string().optional().or(z.literal("")),
+      appStoreUrl: z.string().optional().or(z.literal("")),
+      appStoreId: z.string().optional(),
+    }).optional(),
+    android: z.object({
+      packageName: z.string().optional().or(z.literal("")),
+      playStoreUrl: z.string().optional().or(z.literal("")),
+    }).optional(),
+  }).optional(),
+  publisher: z.object({
+    legalEntityName: z.string().max(200).optional().or(z.literal("")),
+    type: z.enum(["individual", "company"]).optional(),
+    address: z.string().max(500).optional(),
+    country: z.string().max(100).optional().or(z.literal("")),
+    contactEmail: z.string().optional().or(z.literal("")),
+    supportEmail: z.string().optional().or(z.literal("")),
+    phone: z.string().max(30).optional(),
+    website: z.string().optional().or(z.literal("")),
+  }).optional(),
+  dataPractices: z.object({
+    dataTypesCollected: z.array(dataTypeCollectedSchema.partial()).optional(),
+    thirdPartySdks: z.array(thirdPartySdkSchema).optional(),
+    accountCreation: z.boolean().optional(),
+    childrenTarget: z.boolean().optional(),
+    adsEnabled: z.boolean().optional(),
+    inAppPurchases: z.boolean().optional(),
+    gdprEnabled: z.boolean().optional(),
+    kvkkEnabled: z.boolean().optional(),
+    ccpaEnabled: z.boolean().optional(),
+  }).optional(),
+  supportInfo: z.object({
+    faqItems: z.array(faqItemSchema.partial()).max(50).optional(),
+    contactEmail: z.string().optional().or(z.literal("")),
+    contactMethods: z.array(z.string()).optional(),
+    supportFormEnabled: z.boolean().optional(),
+  }).optional(),
+  deletionInfo: z.object({
+    stepsToDelete: z.array(z.string().max(500)).optional(),
+    dataDeleted: z.array(z.string()).optional(),
+    dataRetained: z.array(z.object({
+      type: z.string().optional().or(z.literal("")),
+      period: z.string().optional().or(z.literal("")),
+    })).optional(),
+    webFormEnabled: z.boolean().optional(),
+  }).optional(),
+});
+
+/** Schema for SMTP settings */
+export const smtpSettingsSchema = z.object({
+  host: z.string().min(1, "SMTP host is required"),
+  port: z.number().int().min(1).max(65535),
+  secure: z.boolean(),
+  username: z.string().min(1, "Username is required"),
+  password: z.string().min(1, "Password is required").optional(),
+  fromEmail: z.string().email("Valid from-email is required"),
+  fromName: z.string().min(1, "From name is required").max(100),
+  enabled: z.boolean(),
+});
+
 export type AppDataInput = z.infer<typeof appDataSchema>;
+export type DraftAppInput = z.infer<typeof draftAppSchema>;
 export type PublicRequestInput = z.infer<typeof publicRequestSchema>;
+export type SmtpSettingsInput = z.infer<typeof smtpSettingsSchema>;

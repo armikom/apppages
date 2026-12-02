@@ -2,6 +2,7 @@ import { onRequest } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue, Timestamp, type Firestore } from "firebase-admin/firestore";
 import { publicRequestSchema } from "@apppages/shared";
 import crypto from "crypto";
+import { createLogger, getRequestId } from "./lib/logger.js";
 
 let _db: Firestore;
 function db() { return _db ??= getFirestore(); }
@@ -43,79 +44,133 @@ function parseFormBody(body: unknown): Record<string, string> {
 export const api = onRequest(
   { region: "us-central1", memory: "256MiB" },
   async (req, res) => {
-    // CORS for API
+    const requestId = getRequestId(req);
+    const log = createLogger("api", requestId);
+    const done = log.time("request");
+
     res.set("Access-Control-Allow-Origin", "*");
     res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
     res.set("Access-Control-Allow-Headers", "Content-Type");
 
     if (req.method === "OPTIONS") {
+      log.debug("CORS preflight");
       res.status(204).send("");
       return;
     }
 
-    // Route: POST /api/request/:slug
+    log.info("Incoming API request", {
+      method: req.method,
+      path: req.path,
+      contentType: req.get("content-type"),
+      ip: getClientIp(req),
+    });
+
     const match = req.path.match(/^\/api\/request\/([a-z0-9-]+)$/);
     if (!match || req.method !== "POST") {
+      log.warn("Route not matched", { path: req.path, method: req.method });
       res.status(404).json({ error: "Not found" });
+      done();
       return;
     }
 
     const slug = match[1];
     const clientIp = getClientIp(req);
 
-    // Rate limit by IP + slug
+    const isFormPost = req.get("content-type")?.includes("application/x-www-form-urlencoded");
+
     const rateLimitKey = `${clientIp}:${slug}`;
     if (isRateLimited(rateLimitKey)) {
+      log.warn("Rate limited", { slug, clientIp, rateLimitKey });
+      if (isFormPost) {
+        res.redirect(303, `/p/${slug}/support?error=rate_limit`);
+        done();
+        return;
+      }
       res.status(429).json({ error: "Too many requests. Please try again later." });
+      done();
       return;
     }
 
-    // Look up app
+    log.info("Processing request submission", { slug, clientIp });
+
     const slugDoc = await db().doc(`slugs/${slug}`).get();
     if (!slugDoc.exists) {
+      log.warn("Slug not found", { slug });
+      if (isFormPost) {
+        res.redirect(303, `/p/${slug}/support?error=not_found`);
+        done();
+        return;
+      }
       res.status(404).json({ error: "App not found" });
+      done();
       return;
     }
 
     const { accountId, appId } = slugDoc.data() as { accountId: string; appId: string };
+    log.debug("Slug resolved", { slug, accountId, appId });
+
     const appDoc = await db().doc(`accounts/${accountId}/apps/${appId}`).get();
     if (!appDoc.exists) {
+      log.warn("App doc not found", { accountId, appId });
+      if (isFormPost) {
+        res.redirect(303, `/p/${slug}/support?error=not_found`);
+        done();
+        return;
+      }
       res.status(404).json({ error: "App not found" });
+      done();
       return;
     }
 
     const appData = appDoc.data()!;
     if (appData.status !== "published") {
+      log.info("App not published, rejecting request", { slug, status: appData.status });
+      if (isFormPost) {
+        res.redirect(303, `/p/${slug}/support?error=not_found`);
+        done();
+        return;
+      }
       res.status(404).json({ error: "App not found" });
+      done();
       return;
     }
 
-    // Parse and validate input
     const body = parseFormBody(req.body);
     const parsed = publicRequestSchema.safeParse(body);
     if (!parsed.success) {
-      // If form submission, redirect back with error
-      const isFormPost = req.get("content-type")?.includes("application/x-www-form-urlencoded");
+      log.warn("Request validation failed", {
+        slug,
+        errors: parsed.error.flatten(),
+      });
       if (isFormPost) {
-        res.redirect(303, `/p/${slug}/support?error=validation`);
+        const formType = body.type || "support";
+        const redirectPage = formType === "support" ? "support" : formType === "data_deletion" ? "delete-data" : "delete-account";
+        res.redirect(303, `/p/${slug}/${redirectPage}?error=validation`);
+        done();
         return;
       }
       res.status(400).json({ error: "Validation failed", details: parsed.error.flatten() });
+      done();
       return;
     }
 
     const { email, username, reason, message, type } = parsed.data;
+    log.info("Request validated", { slug, type, email });
 
-    // Check if deletion page is enabled for data_deletion
     if (type === "data_deletion" && !appData.dataDeletionEnabled) {
+      log.warn("Data deletion not enabled for app", { slug, appId });
+      if (isFormPost) {
+        res.redirect(303, `/p/${slug}/delete-data?error=generic`);
+        done();
+        return;
+      }
       res.status(400).json({ error: "Data deletion is not enabled for this app" });
+      done();
       return;
     }
 
-    // Generate confirmation token
     const confirmationToken = crypto.randomBytes(32).toString("hex");
 
-    // Create request doc
     const requestRef = db().collection(`accounts/${accountId}/apps/${appId}/requests`).doc();
     await requestRef.set({
       type,
@@ -134,16 +189,22 @@ export const api = onRequest(
       accountId,
     });
 
-    // TODO: Send confirmation email via Trigger Email extension or pluggable mail sender
-    // For now, log the confirmation URL
     const confirmUrl = `/api/confirm/${requestRef.id}?token=${confirmationToken}`;
-    console.log(`Confirmation URL for request ${requestRef.id}: ${confirmUrl}`);
+    log.info("Request created", {
+      requestId: requestRef.id,
+      type,
+      email,
+      slug,
+      accountId,
+      appId,
+      confirmUrl,
+    });
 
-    // Redirect or respond
-    const isFormPost = req.get("content-type")?.includes("application/x-www-form-urlencoded");
     if (isFormPost) {
-      const redirectPage = type === "support" ? "support" : "delete-account";
+      const redirectPage = type === "support" ? "support" : type === "data_deletion" ? "delete-data" : "delete-account";
+      log.info("Redirecting form submission", { redirectPage });
       res.redirect(303, `/p/${slug}/${redirectPage}?success=true`);
+      done();
       return;
     }
 
@@ -151,5 +212,7 @@ export const api = onRequest(
       message: "Request submitted. Please check your email to confirm.",
       requestId: requestRef.id,
     });
+    done();
+    log.info("API response sent", { status: 201, requestId: requestRef.id });
   }
 );

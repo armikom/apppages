@@ -8,10 +8,12 @@ import {
   renderSupportContent,
   renderDeletionContent,
   renderLandingContent,
+  renderSuccessContent,
   isValidLanguage,
   getTranslations,
 } from "@apppages/shared";
-import type { PageMeta } from "@apppages/shared";
+import type { PageMeta, SuccessType } from "@apppages/shared";
+import { createLogger, getRequestId } from "./lib/logger.js";
 
 let _db: Firestore;
 function db() { return _db ??= getFirestore(); }
@@ -102,35 +104,63 @@ function buildAlternateLanguages(baseUrl: string, page: string, currentLang: Lan
 export const publicPages = onRequest(
   { region: "us-central1", memory: "256MiB", minInstances: 0 },
   async (req, res) => {
-    // Also check ?lang= query param
+    const requestId = getRequestId(req);
+    const log = createLogger("publicPages", requestId);
+    const done = log.time("request");
+
+    log.info("Incoming request", {
+      method: req.method,
+      path: req.path,
+      query: req.query as Record<string, unknown>,
+      ip: req.ip,
+      userAgent: req.get("user-agent"),
+    });
+
     const route = parseRoute(req.path);
     if (!route) {
+      log.warn("Invalid route — no match", { path: req.path });
       res.status(404).send(render404("en"));
+      done();
       return;
     }
 
-    // Query param override
     const langParam = req.query.lang as string | undefined;
     if (langParam && isValidLanguage(langParam)) {
       route.lang = langParam;
     }
 
+    log.debug("Route parsed", { slug: route.slug, page: route.page, lang: route.lang });
+
     const app = await getAppBySlug(route.slug);
 
     if (!app) {
+      log.warn("App not found for slug", { slug: route.slug });
       res.status(404).send(render404(route.lang));
+      done();
       return;
     }
 
     if (app.status === "disabled") {
+      log.info("App is disabled, returning 410", { slug: route.slug, appId: app.id });
       res.status(410).send(render410(route.lang));
+      done();
       return;
     }
 
     if (app.status !== "published") {
+      log.info("App not published, returning 404", { slug: route.slug, status: app.status });
       res.status(404).send(render404(route.lang));
+      done();
       return;
     }
+
+    log.info("Rendering page", {
+      slug: route.slug,
+      page: route.page,
+      lang: route.lang,
+      appId: app.id,
+      accountId: app.accountId,
+    });
 
     const baseUrl = buildBaseUrl(req, route.slug);
     const allLangs: Language[] = [app.defaultLanguage, ...app.additionalLanguages];
@@ -143,6 +173,20 @@ export const publicPages = onRequest(
         })
       : new Date().toLocaleDateString("en-US");
     const formActionUrl = `/api/request/${route.slug}`;
+
+    const isSuccess = req.query.success === "true";
+    const errorCode = req.query.error as string | undefined;
+
+    function getErrorMessage(code: string | undefined): string | undefined {
+      if (!code) return undefined;
+      const errors = t.formErrors;
+      switch (code) {
+        case "validation": return errors.validation;
+        case "rate_limit": return errors.rateLimit;
+        case "not_found": return errors.notFound;
+        default: return errors.generic;
+      }
+    }
 
     let bodyContent = "";
     let pageTitle = app.name;
@@ -190,15 +234,25 @@ export const publicPages = onRequest(
         break;
 
       case "support":
-        bodyContent = renderSupportContent(app, route.lang, formActionUrl);
-        pageTitle = `${t.support.title} — ${app.name}`;
-        pageDescription = `${t.support.title} for ${app.name}`;
+        if (isSuccess) {
+          bodyContent = renderSuccessContent(app, route.lang, "support", baseUrl);
+          pageTitle = `${t.successPage.supportTitle} — ${app.name}`;
+        } else {
+          bodyContent = renderSupportContent(app, route.lang, formActionUrl, getErrorMessage(errorCode));
+          pageTitle = `${t.support.title} — ${app.name}`;
+          pageDescription = `${t.support.title} for ${app.name}`;
+        }
         break;
 
       case "delete-account":
-        bodyContent = renderDeletionContent(app, route.lang, formActionUrl, false);
-        pageTitle = `${t.deleteAccount.title} — ${app.name}`;
-        pageDescription = `${t.deleteAccount.title} for ${app.name}`;
+        if (isSuccess) {
+          bodyContent = renderSuccessContent(app, route.lang, "deletion", baseUrl);
+          pageTitle = `${t.successPage.deletionTitle} — ${app.name}`;
+        } else {
+          bodyContent = renderDeletionContent(app, route.lang, formActionUrl, false, getErrorMessage(errorCode));
+          pageTitle = `${t.deleteAccount.title} — ${app.name}`;
+          pageDescription = `${t.deleteAccount.title} for ${app.name}`;
+        }
         break;
 
       case "delete-data":
@@ -206,17 +260,24 @@ export const publicPages = onRequest(
           res.status(404).send(render404(route.lang));
           return;
         }
-        bodyContent = renderDeletionContent(app, route.lang, formActionUrl, true);
-        pageTitle = `${t.deleteData.title} — ${app.name}`;
-        pageDescription = `${t.deleteData.title} for ${app.name}`;
+        if (isSuccess) {
+          bodyContent = renderSuccessContent(app, route.lang, "data_deletion", baseUrl);
+          pageTitle = `${t.successPage.dataDeletionTitle} — ${app.name}`;
+        } else {
+          bodyContent = renderDeletionContent(app, route.lang, formActionUrl, true, getErrorMessage(errorCode));
+          pageTitle = `${t.deleteData.title} — ${app.name}`;
+          pageDescription = `${t.deleteData.title} for ${app.name}`;
+        }
         break;
 
       default:
+        log.warn("Unknown page type, returning 404", { page: route.page, slug: route.slug });
         res.status(404).send(render404(route.lang));
+        done();
         return;
     }
 
-    // Language switcher
+    log.debug("Page content rendered", { page: route.page });
     if (allLangs.length > 1) {
       const langLinks = allLangs
         .map((l) => {
@@ -240,8 +301,14 @@ export const publicPages = onRequest(
 
     const fullHtml = renderLayout(meta, bodyContent, app);
 
-    res.set("Cache-Control", "public, max-age=300, s-maxage=3600");
+    if (isSuccess || errorCode) {
+      res.set("Cache-Control", "no-store, no-cache, must-revalidate");
+    } else {
+      res.set("Cache-Control", "public, max-age=300, s-maxage=3600");
+    }
     res.set("Content-Type", "text/html; charset=utf-8");
     res.status(200).send(fullHtml);
+    done();
+    log.info("Response sent", { status: 200, slug: route.slug, page: route.page });
   }
 );

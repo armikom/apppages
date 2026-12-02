@@ -1,5 +1,6 @@
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, Navigate } from "react-router-dom";
 import { useApps } from "../hooks/useApps";
+import { useUnprocessedCounts } from "../hooks/useUnprocessedCounts";
 import { ExternalLink, Copy, Inbox, Trash2, Upload, Eye } from "lucide-react";
 import { useState } from "react";
 import { createLogger } from "../lib/logger";
@@ -9,6 +10,7 @@ const log = createLogger("AppDetailPage");
 export function AppDetailPage() {
   const { appId } = useParams<{ appId: string }>();
   const { apps, publishApp, deleteApp, loading } = useApps();
+  const { counts } = useUnprocessedCounts();
   const [showPreview, setShowPreview] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const app = apps.find((a) => a.id === appId);
@@ -17,6 +19,11 @@ export function AppDetailPage() {
   if (!app) {
     log.warn("App not found", { appId });
     return <div className="text-center py-12 text-gray-500">App not found</div>;
+  }
+
+  // Redirect incomplete drafts to the edit wizard
+  if (app.wizardStep != null && app.status === "draft") {
+    return <Navigate to={`/apps/${appId}/edit`} replace />;
   }
 
   log.debug("Rendering app detail", { appId, slug: app.slug, status: app.status });
@@ -73,9 +80,14 @@ export function AppDetailPage() {
         <div className="flex items-center gap-2">
           <Link
             to={`/apps/${app.id}/inbox`}
-            className="flex items-center gap-2 px-3 py-2 bg-white border border-gray-300 rounded-lg text-sm hover:bg-gray-50"
+            className="relative flex items-center gap-2 px-3 py-2 bg-white border border-gray-300 rounded-lg text-sm hover:bg-gray-50"
           >
             <Inbox className="h-4 w-4" /> Inbox
+            {(counts[app.id!] ?? 0) > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-xs font-bold text-white bg-red-500 rounded-full">
+                {counts[app.id!] > 99 ? "99+" : counts[app.id!]}
+              </span>
+            )}
           </Link>
           {app.status === "draft" && (
             <button
@@ -223,11 +235,14 @@ export function AppDetailPage() {
         <button
           onClick={async () => {
             if (!confirm("Are you sure you want to delete this app? This cannot be undone.")) return;
+            log.warn("User confirmed app deletion", { appId: app.id, slug: app.slug });
             setDeleting(true);
             try {
               await deleteApp(app.id);
+              log.info("App deleted, redirecting to home");
               window.location.href = "/";
             } catch (e) {
+              log.error("App deletion failed from detail page", e, { appId: app.id });
               setDeleting(false);
             }
           }}

@@ -26,6 +26,14 @@
       ]
     }
     ,{
+      "collectionGroup": "requests",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "accountId", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" }
+      ]
+    }
+    ,{
       "collectionGroup": "apiKeys",
       "queryScope": "COLLECTION",
       "fields": [

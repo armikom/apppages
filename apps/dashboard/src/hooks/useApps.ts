@@ -2,21 +2,25 @@ import { useState, useEffect, useCallback } from "react";
 import {
   collection,
   doc,
-  addDoc,
   updateDoc,
   deleteDoc,
   onSnapshot,
   query,
   orderBy,
   serverTimestamp,
-  runTransaction,
 } from "firebase/firestore";
+import { getFunctions, httpsCallable, connectFunctionsEmulator } from "firebase/functions";
 import { db } from "../lib/firebase";
 import { useAuth } from "./useAuth";
 import { createLogger } from "../lib/logger";
-import type { AppData } from "@apppages/shared";
+import type { AppData, DraftAppInput } from "@apppages/shared";
 
 const log = createLogger("useApps");
+
+const functions = getFunctions(undefined, "us-central1");
+if (import.meta.env.VITE_USE_EMULATORS === "true") {
+  connectFunctionsEmulator(functions, "127.0.0.1", 5001);
+}
 
 export function useApps() {
   const { profile } = useAuth();
@@ -70,42 +74,79 @@ export function useApps() {
       if (!accountId) throw new Error("No account");
 
       const slug = data.slug!;
-      log.info("Creating app", { slug, name: data.name, accountId });
+      log.info("Creating app via Cloud Function", { slug, name: data.name, accountId });
       const done = log.time(`createApp:${slug}`);
       try {
-        await runTransaction(db, async (transaction) => {
-          const slugRef = doc(db, `slugs/${slug}`);
-          const slugDoc = await transaction.get(slugRef);
-          if (slugDoc.exists()) {
-            log.warn("Slug already taken", { slug });
-            throw new Error("Slug is already taken");
-          }
-
-          const appRef = doc(collection(db, `accounts/${accountId}/apps`));
-          log.debug("Reserving slug and creating app doc", {
-            slug,
-            appId: appRef.id,
-          });
-          transaction.set(slugRef, {
-            accountId,
-            appId: appRef.id,
-            createdAt: serverTimestamp(),
-          });
-          transaction.set(appRef, {
-            ...data,
-            accountId,
-            status: "draft",
-            publishedVersion: null,
-            publishedAt: null,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        });
+        const createAppFn = httpsCallable<Partial<AppData>, { appId: string; slug: string }>(functions, "createApp");
+        const result = await createAppFn(data);
         done();
-        log.info("App created successfully", { slug });
-      } catch (err) {
+        log.info("App created successfully", { slug, appId: result.data.appId });
+      } catch (err: any) {
+        const message = err?.message || "App creation failed";
         log.error("App creation failed", err, { slug, accountId });
+        throw new Error(message);
+      }
+    },
+    [accountId]
+  );
+
+  const createDraft = useCallback(
+    async (data: DraftAppInput): Promise<string> => {
+      if (!accountId) throw new Error("No account");
+
+      log.info("Creating draft app via Cloud Function", { name: data.name, accountId });
+      const done = log.time(`createDraft:${data.name}`);
+      try {
+        const createDraftFn = httpsCallable<DraftAppInput, { appId: string }>(functions, "createDraftApp");
+        const result = await createDraftFn(data);
+        done();
+        log.info("Draft app created successfully", { appId: result.data.appId });
+        return result.data.appId;
+      } catch (err: any) {
+        const message = err?.message || "Draft creation failed";
+        log.error("Draft creation failed", err, { accountId });
+        throw new Error(message);
+      }
+    },
+    [accountId]
+  );
+
+  const updateDraft = useCallback(
+    async (appId: string, data: Partial<AppData> & { wizardStep?: number }) => {
+      if (!accountId) throw new Error("No account");
+      log.info("Updating draft app", { appId, fields: Object.keys(data) });
+      try {
+        await updateDoc(doc(db, `accounts/${accountId}/apps/${appId}`), {
+          ...data,
+          updatedAt: serverTimestamp(),
+        });
+        log.info("Draft app updated successfully", { appId });
+      } catch (err) {
+        log.error("Draft update failed", err, { appId, accountId });
         throw err;
+      }
+    },
+    [accountId]
+  );
+
+  const finalizeDraft = useCallback(
+    async (appId: string, data: Partial<AppData>): Promise<{ appId: string; slug: string }> => {
+      if (!accountId) throw new Error("No account");
+      log.info("Finalizing draft app via Cloud Function", { appId, accountId });
+      const done = log.time(`finalizeDraft:${appId}`);
+      try {
+        const finalizeFn = httpsCallable<Partial<AppData> & { appId: string }, { appId: string; slug: string }>(
+          functions,
+          "finalizeDraftApp"
+        );
+        const result = await finalizeFn({ ...data, appId });
+        done();
+        log.info("Draft app finalized successfully", { appId, slug: result.data.slug });
+        return result.data;
+      } catch (err: any) {
+        const message = err?.message || "Finalization failed";
+        log.error("Draft finalization failed", err, { appId, accountId });
+        throw new Error(message);
       }
     },
     [accountId]
@@ -172,5 +213,5 @@ export function useApps() {
     [createApp]
   );
 
-  return { apps, loading, createApp, updateApp, publishApp, deleteApp, duplicateApp };
+  return { apps, loading, createApp, createDraft, updateDraft, finalizeDraft, updateApp, publishApp, deleteApp, duplicateApp };
 }

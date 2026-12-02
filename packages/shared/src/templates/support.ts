@@ -2,7 +2,7 @@ import type { AppData, Language } from "../types/index.js";
 import { getTranslations } from "../i18n/index.js";
 import { escapeHtml } from "./layout.js";
 
-export function renderSupportContent(app: AppData, lang: Language, formActionUrl: string): string {
+export function renderSupportContent(app: AppData, lang: Language, formActionUrl: string, errorMessage?: string): string {
   const t = getTranslations(lang);
   const { supportInfo, publisher } = app;
 
@@ -34,6 +34,11 @@ export function renderSupportContent(app: AppData, lang: Language, formActionUrl
   // Support form
   if (supportInfo.supportFormEnabled) {
     html += `<h2>${t.support.formTitle}</h2>`;
+
+    if (errorMessage) {
+      html += `<div class="alert alert-error" style="display:block"><p>${escapeHtml(errorMessage)}</p></div>`;
+    }
+
     html += `<form method="POST" action="${escapeHtml(formActionUrl)}">
       <input type="hidden" name="type" value="support" />
       <div class="hp-field">
